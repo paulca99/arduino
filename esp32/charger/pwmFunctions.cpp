@@ -42,6 +42,8 @@ bool cheapChargeActive    = false;
 // cheapChargeVoltageExit: latched true when voltage limit is hit during cheap charge.
 // Cleared by timeLoop() once the cheap-charge window has ended.
 bool cheapChargeVoltageExit = false;
+static const float cheapChargeVoltageLimit = 59.2f;
+static bool cheapChargeVoltageHigh = false;
 static int savedCheapChargePLimit = 0;
 static bool cheapChargePLimitSaved = false;
 int gtiPin = 23;
@@ -126,17 +128,19 @@ bool isAtMinPower()
 
 bool voltageLimitReached2()
 {
-
   float presentVoltage = readBattery();
-  if (VOLTAGE_HIGH && (presentVoltage < (voltageLimit - 1)))
+  bool& voltageHighLatch = cheapChargeActive ? cheapChargeVoltageHigh : VOLTAGE_HIGH;
+  float activeVoltageLimit = cheapChargeActive ? cheapChargeVoltageLimit : voltageLimit;
+
+  if (voltageHighLatch && (presentVoltage < (activeVoltageLimit - 1)))
   {
-    VOLTAGE_HIGH = false;
+    voltageHighLatch = false;
   }
 
-  if (presentVoltage >= voltageLimit || VOLTAGE_HIGH)
+  if (presentVoltage >= activeVoltageLimit || voltageHighLatch)
   {
     Serial.println("VOLTAGE LIMIT TRIPPED" + String(presentVoltage));
-    VOLTAGE_HIGH = true;
+    voltageHighLatch = true;
     return true;
   }
   // Serial.println("VOLTAGE OK");
@@ -231,7 +235,8 @@ void incrementPower(boolean write, int stepAmount)
 
   // Serial.println("decrementing values "+(String)psu_pointer);
   float vbatt = readBattery();
-  if (vbatt < voltageLimit)
+  float activeVoltageLimit = cheapChargeActive ? cheapChargeVoltageLimit : voltageLimit;
+  if (vbatt < activeVoltageLimit)
   {
     for (int i = 0; i < stepAmount; i++)
     {
@@ -378,7 +383,7 @@ void increaseChargerPower(float startingChargerPower)
   float chargerPower = startingChargerPower;
   // float gtiPower = readGti();
   int attemptCount = 0;
-  while (chargerPower < target && (charger.Irms < current_limit) && !voltageLimitReached2() && !isAtMaxPower() && chargerPower < chargerPLimit && vbattery < voltageLimit && attemptCount < 50)
+  while (chargerPower < target && (charger.Irms < current_limit) && !voltageLimitReached2() && !isAtMaxPower() && chargerPower < chargerPLimit && vbattery < (cheapChargeActive ? cheapChargeVoltageLimit : voltageLimit) && attemptCount < 50)
   {
     incrementPower(true, stepAmount);
     chargerPower = readCharger();
@@ -443,13 +448,13 @@ static void restoreCheapChargePLimit()
 void applyCheapChargeLimits()
 {
   saveCheapChargePLimit();
-  lowerChargerLimit = 2000;
-  upperChargerLimit = 2500;
-  if (chargerPLimit != 2000)
+  lowerChargerLimit = 2400;
+  upperChargerLimit = 2900;
+  if (chargerPLimit != 2900)
   {
-    Serial.println("CheapCharge: applying chargerPLimit=2000 (was " + String(chargerPLimit) + ")");
+    Serial.println("CheapCharge: applying chargerPLimit=2900 (was " + String(chargerPLimit) + ")");
   }
-  chargerPLimit = 2000;
+  chargerPLimit = 2900;
 }
 
 // Restore the normal grid-following thresholds based on current charger state.
@@ -471,6 +476,7 @@ void restoreNormalChargeLimits()
 void exitCheapCharge(bool voltageLimitExit)
 {
   cheapChargeActive = false;
+  cheapChargeVoltageHigh = false;
   GTIenabled = true;
   if (voltageLimitExit)
   {
@@ -493,14 +499,15 @@ void exitCheapCharge(bool voltageLimitExit)
 void adjustCharger()
 {
   float vbatt = readBattery();
+  float activeVoltageLimit = cheapChargeActive ? cheapChargeVoltageLimit : voltageLimit;
   bool vLimitHit = voltageLimitReached2();
-  if (vbatt > voltageLimit)
+  if (vbatt > activeVoltageLimit)
   {
     decrementPower(true, 30);
   }
 
   // Cheap charge voltage limit exit: leave cheap charge for the rest of this window.
-  if (cheapChargeActive && (vbatt > voltageLimit || vLimitHit))
+  if (cheapChargeActive && (vbatt >= activeVoltageLimit || vLimitHit))
   {
     exitCheapCharge(true);
     return;
@@ -545,7 +552,7 @@ void adjustCharger()
   {
     Serial.println(" " + (String)presentChargerPower);
   }
-  if (grid.realPower > upperChargerLimit || vbatt > voltageLimit || presentChargerPower > chargerPLimit)
+  if (grid.realPower > upperChargerLimit || vbatt > activeVoltageLimit || presentChargerPower > chargerPLimit)
   {
     if (isAtMinPower() && powerOn)
     {
