@@ -42,7 +42,8 @@ bool cheapChargeActive    = false;
 // cheapChargeVoltageExit: latched true when voltage limit is hit during cheap charge.
 // Cleared by timeLoop() once the cheap-charge window has ended.
 bool cheapChargeVoltageExit = false;
-static const float cheapChargeVoltageLimit = 59.2f;
+static const float cheapChargeVoltageLimit = 58.8f;
+static const float cheapChargeVoltageHysteresis = 0.25f;
 static bool cheapChargeVoltageHigh = false;
 static int savedCheapChargePLimit = 0;
 static bool cheapChargePLimitSaved = false;
@@ -132,7 +133,7 @@ bool voltageLimitReached2()
   bool& voltageHighLatch = cheapChargeActive ? cheapChargeVoltageHigh : VOLTAGE_HIGH;
   float activeVoltageLimit = cheapChargeActive ? cheapChargeVoltageLimit : voltageLimit;
 
-  if (voltageHighLatch && (presentVoltage < (activeVoltageLimit - 1)))
+  if (voltageHighLatch && (presentVoltage < (activeVoltageLimit - (cheapChargeActive ? cheapChargeVoltageHysteresis : 1.0f))))
   {
     voltageHighLatch = false;
   }
@@ -503,17 +504,12 @@ void adjustCharger()
   bool vLimitHit = voltageLimitReached2();
   if (vbatt > activeVoltageLimit)
   {
-    decrementPower(true, 30);
+    decrementPower(true, cheapChargeActive ? 2 : 30);
   }
 
-  // Cheap charge voltage limit exit: leave cheap charge for the rest of this window.
-  if (cheapChargeActive && (vbatt >= activeVoltageLimit || vLimitHit))
-  {
-    exitCheapCharge(true);
-    return;
-  }
-
-  // Cheap charge: force GTI off, ensure charger is on, apply cheap import limits.
+  // Cheap-charge policy remains active for the full configured window.
+  // At 58.8 V the charger now makes small downward corrections and resumes below
+  // 58.55 V, keeping it in absorption mode rather than shutting down completely.
   if (cheapChargeActive)
   {
     GTIenabled = false;
@@ -546,20 +542,22 @@ void adjustCharger()
   //    maintainVoltage();
   //  }
   //  else
-  //  {
   float presentChargerPower = readCharger();
   if (presentChargerPower > chargerPLimit)
   {
     Serial.println(" " + (String)presentChargerPower);
   }
-  if (grid.realPower > upperChargerLimit || vbatt > activeVoltageLimit || presentChargerPower > chargerPLimit)
+  if (grid.realPower > upperChargerLimit ||
+      (cheapChargeActive ? vLimitHit : vbatt > activeVoltageLimit) ||
+      presentChargerPower > chargerPLimit)
   {
-    if (isAtMinPower() && powerOn)
+    bool atMinPower = isAtMinPower();
+    if (atMinPower && powerOn && !cheapChargeActive)
     {
       Serial.println("turning off , setting pin HIGH");
-      turnPowerOff(); // turn off
+      turnPowerOff(); // turn off outside cheap-charge hold mode
     }
-    else
+    else if (!atMinPower)
     {
       reduceChargerPower(presentChargerPower);
     }

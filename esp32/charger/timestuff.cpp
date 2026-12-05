@@ -16,14 +16,14 @@ int GTI_on_time = 5;
 int GTI_off_time = 23;
 
 // Cheap charge overnight window (24-hour clock, hour and minute).
-// Default: 00:30 – 05:00 (crosses midnight).
-int cheapChargeStartHour   = 00;
-int cheapChargeStartMinute = 05;
-int cheapChargeStopHour    = 5;
-int cheapChargeStopMinute  = 55;
+// Configured for 00:00 – 06:00.
+int cheapChargeStartHour   = 0;
+int cheapChargeStartMinute = 0;
+int cheapChargeStopHour    = 6;
+int cheapChargeStopMinute  = 0;
 
 // Returns true if the current NTP time falls inside the cheap-charge window.
-// Handles windows that cross midnight (e.g. 00:30 → 05:00).
+// Handles windows that cross midnight (e.g. 23:30 → 05:00).
 static bool isInsideCheapChargeWindow()
 {
   int nowMinutes   = timeinfo.tm_hour * 60 + timeinfo.tm_min;
