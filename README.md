@@ -13,8 +13,17 @@ Roof PV ───────────────► Solis inverter ◄─�
                               ▼                 │
                          Raspberry Pi ◄── ESP32 BLE_BMS_MARK2
                          192.168.1.218     Modbus slave 5
+                              ▲
+                              │ HTTP XML
+                              │ http://tl-wr802n/real_time_data.xml
                               │
-House CT / AC batteries ──────┼──────────► AC ESP32 monitor
+Fence PV (2.2 kW) ──► SAJ inverter
+                         │ Ethernet
+                         ▼
+                 TP-Link TL-WR802N
+                 Ethernet-to-Wi-Fi adapter
+
+House CT / AC batteries ──────► AC ESP32 monitor
                               │                    │ HTTP JSON
 Charger ESP32 ────────────────┤                    │
   esp32-3B6098:80/:8080       │                    ▼
@@ -202,6 +211,8 @@ However, `read6.sh` expects 14 comma-separated fields while the current `esp32/c
 Repository source: `fence_solar_to_influx.py`
 
 Deployed Pi copy/service name: `/root/fence_solar_poll.py`, `fence_solar_poll.service`
+
+This is the separate **2.2 kW fence PV system using an SAJ inverter**. The inverter communicates over Ethernet to a **TP-Link TL-WR802N Ethernet-to-Wi-Fi adapter**, then the Raspberry Pi polls its XML endpoint.
 
 The deployed poll interval is 5 seconds. The source polls:
 
