@@ -7,6 +7,7 @@
 #include "battery.h"
 #include "pwmFunctions.h"
 #include "pcwifi.h"
+#include "timestuff.h"
 
 #ifndef ESP_ARDUINO_VERSION_MAJOR
 #define ESP_ARDUINO_VERSION_MAJOR 2
@@ -42,8 +43,14 @@ bool cheapChargeActive    = false;
 // cheapChargeVoltageExit: latched true when voltage limit is hit during cheap charge.
 // Cleared by timeLoop() once the cheap-charge window has ended.
 bool cheapChargeVoltageExit = false;
+static const float cheapChargeVoltageLimit = 58.8f;
+static const float cheapChargeVoltageHysteresis = 0.25f;
+static bool cheapChargeVoltageHigh = false;
 static int savedCheapChargePLimit = 0;
 static bool cheapChargePLimitSaved = false;
+static bool carChargeDetected = false;
+static bool carChargeDetectionComplete = false;
+static const float carChargeDetectionWatts = 2400.0f;
 int gtiPin = 23;
 int upperChargerLimit = 100; // point to turn charger off
 int lowerChargerLimit = 0;   // point to turn charger on
@@ -126,17 +133,19 @@ bool isAtMinPower()
 
 bool voltageLimitReached2()
 {
-
   float presentVoltage = readBattery();
-  if (VOLTAGE_HIGH && (presentVoltage < (voltageLimit - 1)))
+  bool& voltageHighLatch = cheapChargeActive ? cheapChargeVoltageHigh : VOLTAGE_HIGH;
+  float activeVoltageLimit = cheapChargeActive ? cheapChargeVoltageLimit : voltageLimit;
+
+  if (voltageHighLatch && (presentVoltage < (activeVoltageLimit - (cheapChargeActive ? cheapChargeVoltageHysteresis : 1.0f))))
   {
-    VOLTAGE_HIGH = false;
+    voltageHighLatch = false;
   }
 
-  if (presentVoltage >= voltageLimit || VOLTAGE_HIGH)
+  if (presentVoltage >= activeVoltageLimit || voltageHighLatch)
   {
     Serial.println("VOLTAGE LIMIT TRIPPED" + String(presentVoltage));
-    VOLTAGE_HIGH = true;
+    voltageHighLatch = true;
     return true;
   }
   // Serial.println("VOLTAGE OK");
@@ -231,7 +240,8 @@ void incrementPower(boolean write, int stepAmount)
 
   // Serial.println("decrementing values "+(String)psu_pointer);
   float vbatt = readBattery();
-  if (vbatt < voltageLimit)
+  float activeVoltageLimit = cheapChargeActive ? cheapChargeVoltageLimit : voltageLimit;
+  if (vbatt < activeVoltageLimit)
   {
     for (int i = 0; i < stepAmount; i++)
     {
@@ -378,7 +388,7 @@ void increaseChargerPower(float startingChargerPower)
   float chargerPower = startingChargerPower;
   // float gtiPower = readGti();
   int attemptCount = 0;
-  while (chargerPower < target && (charger.Irms < current_limit) && !voltageLimitReached2() && !isAtMaxPower() && chargerPower < chargerPLimit && vbattery < voltageLimit && attemptCount < 50)
+  while (chargerPower < target && (charger.Irms < current_limit) && !voltageLimitReached2() && !isAtMaxPower() && chargerPower < chargerPLimit && vbattery < (cheapChargeActive ? cheapChargeVoltageLimit : voltageLimit) && attemptCount < 50)
   {
     incrementPower(true, stepAmount);
     chargerPower = readCharger();
@@ -440,16 +450,44 @@ static void restoreCheapChargePLimit()
 }
 
 // Set grid import target band and charger power cap used during cheap charge.
+// At 00:01, grid import above 2.4 kW indicates that the car is charging. If not,
+// retain normal cheap-rate limits. If the car later stops, the house charger will
+// reach its power/current limit and this mode automatically falls back safely.
 void applyCheapChargeLimits()
 {
   saveCheapChargePLimit();
-  lowerChargerLimit = 2000;
-  upperChargerLimit = 2500;
-  if (chargerPLimit != 2000)
+
+  if (isCarChargeDetectionPoint() && !carChargeDetectionComplete)
   {
-    Serial.println("CheapCharge: applying chargerPLimit=2000 (was " + String(chargerPLimit) + ")");
+    carChargeDetected = grid.realPower > carChargeDetectionWatts;
+    carChargeDetectionComplete = true;
+    Serial.println("CheapCharge: car detected=" + String(carChargeDetected ? 1 : 0) +
+                   ", grid=" + String(grid.realPower));
   }
-  chargerPLimit = 2000;
+
+  if (carChargeDetected &&
+      grid.realPower < 4800 &&
+      (chargerPower >= chargerPLimit || charger.Irms >= current_limit))
+  {
+    carChargeDetected = false;
+    Serial.println("CheapCharge: car load ended and house charger reached limit; using normal cheap limits");
+  }
+
+  if (carChargeDetected && isCarChargeWindow())
+  {
+    lowerChargerLimit = 4800;
+    upperChargerLimit = 5300;
+  }
+  else
+  {
+    lowerChargerLimit = 2400;
+    upperChargerLimit = 2900;
+  }
+  if (chargerPLimit != 2900)
+  {
+    Serial.println("CheapCharge: applying chargerPLimit=2900 (was " + String(chargerPLimit) + ")");
+  }
+  chargerPLimit = 2900;
 }
 
 // Restore the normal grid-following thresholds based on current charger state.
@@ -471,6 +509,9 @@ void restoreNormalChargeLimits()
 void exitCheapCharge(bool voltageLimitExit)
 {
   cheapChargeActive = false;
+  cheapChargeVoltageHigh = false;
+  carChargeDetected = false;
+  carChargeDetectionComplete = false;
   GTIenabled = true;
   if (voltageLimitExit)
   {
@@ -493,20 +534,16 @@ void exitCheapCharge(bool voltageLimitExit)
 void adjustCharger()
 {
   float vbatt = readBattery();
+  float activeVoltageLimit = cheapChargeActive ? cheapChargeVoltageLimit : voltageLimit;
   bool vLimitHit = voltageLimitReached2();
-  if (vbatt > voltageLimit)
+  if (vbatt > activeVoltageLimit)
   {
-    decrementPower(true, 30);
+    decrementPower(true, cheapChargeActive ? 2 : 30);
   }
 
-  // Cheap charge voltage limit exit: leave cheap charge for the rest of this window.
-  if (cheapChargeActive && (vbatt > voltageLimit || vLimitHit))
-  {
-    exitCheapCharge(true);
-    return;
-  }
-
-  // Cheap charge: force GTI off, ensure charger is on, apply cheap import limits.
+  // Cheap-charge policy remains active for the full configured window.
+  // At 58.8 V the charger now makes small downward corrections and resumes below
+  // 58.55 V, keeping it in absorption mode rather than shutting down completely.
   if (cheapChargeActive)
   {
     GTIenabled = false;
@@ -539,20 +576,22 @@ void adjustCharger()
   //    maintainVoltage();
   //  }
   //  else
-  //  {
   float presentChargerPower = readCharger();
   if (presentChargerPower > chargerPLimit)
   {
     Serial.println(" " + (String)presentChargerPower);
   }
-  if (grid.realPower > upperChargerLimit || vbatt > voltageLimit || presentChargerPower > chargerPLimit)
+  if (grid.realPower > upperChargerLimit ||
+      (cheapChargeActive ? vLimitHit : vbatt > activeVoltageLimit) ||
+      presentChargerPower > chargerPLimit)
   {
-    if (isAtMinPower() && powerOn)
+    bool atMinPower = isAtMinPower();
+    if (atMinPower && powerOn && !cheapChargeActive)
     {
       Serial.println("turning off , setting pin HIGH");
-      turnPowerOff(); // turn off
+      turnPowerOff(); // turn off outside cheap-charge hold mode
     }
-    else
+    else if (!atMinPower)
     {
       reduceChargerPower(presentChargerPower);
     }
