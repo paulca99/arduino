@@ -6,31 +6,54 @@ The Raspberry Pi runtime was inspected directly on **2026-12-05**. The verified 
 
 ## System overview
 
-```text
-Roof PV ───────────────► Solis inverter ◄──── Solis DC batteries
-                              │                 ▲
-                              │ Modbus RS485    │ BLE BMS + CAN
-                              ▼                 │
-                         Raspberry Pi ◄── ESP32 BLE_BMS_MARK2
-                         192.168.1.218     Modbus slave 5
-                              ▲
-                              │ HTTP XML
-                              │ http://tl-wr802n/real_time_data.xml
-                              │
-Fence PV (2.2 kW) ──► SAJ inverter
-                         │ Ethernet
-                         ▼
-                 TP-Link TL-WR802N
-                 Ethernet-to-Wi-Fi adapter
+```mermaid
+flowchart LR
+  subgraph SOLIS["Solis system"]
+    ROOF["Roof PV"] --> SI["Solis inverter"]
+    DC_BATT["Solis DC batteries"] <--> SI
+    DC_BMS["ESP32 BLE_BMS_MARK2<br/>BLE BMS + CAN"] --> SI
+    DC_BMS <--> DCP["Solis DC JBD batteries<br/>BLE telemetry"]
+  end
 
-House CT / AC batteries ──────► AC ESP32 monitor
-                              │                    │ HTTP JSON
-Charger ESP32 ────────────────┤                    │
-  esp32-3B6098:80/:8080       │                    ▼
-  measures grid / controls    ├────────────► AC BMS poller
-  5 PSUs and GTI              │
-                              ├────────► InfluxDB `power`
-                              └────────► Grafana + energy-state API
+  subgraph FENCE["Fence solar system"]
+    FPV["Fence PV<br/>2.2 kW"] --> SAJ["SAJ inverter"]
+    SAJ -->|Ethernet| WR802N["TP-Link TL-WR802N<br/>Ethernet to Wi-Fi bridge"]
+  end
+
+  subgraph AC["AC-side battery system"]
+    AC_BATT["AC_Solax + AC_Growatt<br/>JBD batteries"] <-->|BLE| AC_ESP["AC-battery-monitor ESP32<br/>/api/bms"]
+  end
+
+  subgraph CHARGER["AC charger / GTI controller"]
+    CT["Grid CT + voltage sensing"] --> CH_ESP["Production charger ESP32<br/>esp32/charger<br/>esp32-3B6098"]
+    CH_ESP --> PSU["5 series PSUs<br/>AC battery charger"]
+    CH_ESP --> GTI["Grid-tie inverter / GTI relay"]
+  end
+
+  PI["Raspberry Pi 1<br/>192.168.1.218<br/>runs root systemd services"]
+  INFLUX[("InfluxDB<br/>database: power<br/>:8086")]
+  GRAFANA["Grafana<br/>:3000"]
+  ENERGY["Energy-state API<br/>/energy-state :80"]
+
+  SI <-->|"Modbus RS485<br/>read_master2.py"| PI
+  DC_BMS -->|"Modbus slave 5<br/>read_esp_slave5.py"| PI
+  WR802N -->|"HTTP XML<br/>fence_solar_poll.py"| PI
+  AC_ESP -->|"HTTP JSON<br/>read_ac_batteries.py"| PI
+  CH_ESP -->|"CSV :8080<br/>read6.sh"| PI
+  ENERGY -->|"Policy state every 10 s"| CH_ESP
+
+  PI --> INFLUX
+  INFLUX --> GRAFANA
+  INFLUX --> ENERGY
+
+  classDef hardware fill:#e8f1ff,stroke:#3973ac,stroke-width:2px,color:#1f2937;
+  classDef esp fill:#e8fff0,stroke:#2f855a,stroke-width:2px,color:#1f2937;
+  classDef service fill:#fff7dc,stroke:#c68a00,stroke-width:2px,color:#1f2937;
+  classDef data fill:#f1e8ff,stroke:#7b4bb7,stroke-width:2px,color:#1f2937;
+  class ROOF,SI,DC_BATT,FPV,SAJ,WR802N,AC_BATT,CT,PSU,GTI hardware;
+  class DC_BMS,DCP,AC_ESP,CH_ESP esp;
+  class PI,ENERGY,GRAFANA service;
+  class INFLUX data;
 ```
 
 Main data sinks:
