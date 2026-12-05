@@ -39,6 +39,25 @@ static bool isInsideCheapChargeWindow()
   }
 }
 
+// The car is scheduled to draw about 2.4 kW from 00:01 until 00:49 inclusive.
+bool isCarChargeWindow()
+{
+  if (!cheapChargeActive)
+    return false;
+
+  return timeinfo.tm_hour == 0 &&
+         timeinfo.tm_min >= 1 &&
+         timeinfo.tm_min < 50;
+}
+
+bool isCarChargeDetectionPoint()
+{
+  if (!cheapChargeActive)
+    return false;
+
+  return timeinfo.tm_hour == 0 && timeinfo.tm_min == 1;
+}
+
 void timeSetup()
 {
   configTime(gmtOffset_sec, daylightOffset_sec, ntpServer);

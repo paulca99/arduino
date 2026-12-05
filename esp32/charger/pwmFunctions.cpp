@@ -7,6 +7,7 @@
 #include "battery.h"
 #include "pwmFunctions.h"
 #include "pcwifi.h"
+#include "timestuff.h"
 
 #ifndef ESP_ARDUINO_VERSION_MAJOR
 #define ESP_ARDUINO_VERSION_MAJOR 2
@@ -47,6 +48,9 @@ static const float cheapChargeVoltageHysteresis = 0.25f;
 static bool cheapChargeVoltageHigh = false;
 static int savedCheapChargePLimit = 0;
 static bool cheapChargePLimitSaved = false;
+static bool carChargeDetected = false;
+static bool carChargeDetectionComplete = false;
+static const float carChargeDetectionWatts = 2400.0f;
 int gtiPin = 23;
 int upperChargerLimit = 100; // point to turn charger off
 int lowerChargerLimit = 0;   // point to turn charger on
@@ -446,11 +450,39 @@ static void restoreCheapChargePLimit()
 }
 
 // Set grid import target band and charger power cap used during cheap charge.
+// At 00:01, grid import above 2.4 kW indicates that the car is charging. If not,
+// retain normal cheap-rate limits. If the car later stops, the house charger will
+// reach its power/current limit and this mode automatically falls back safely.
 void applyCheapChargeLimits()
 {
   saveCheapChargePLimit();
-  lowerChargerLimit = 2400;
-  upperChargerLimit = 2900;
+
+  if (isCarChargeDetectionPoint() && !carChargeDetectionComplete)
+  {
+    carChargeDetected = grid.realPower > carChargeDetectionWatts;
+    carChargeDetectionComplete = true;
+    Serial.println("CheapCharge: car detected=" + String(carChargeDetected ? 1 : 0) +
+                   ", grid=" + String(grid.realPower));
+  }
+
+  if (carChargeDetected &&
+      grid.realPower < 4800 &&
+      (chargerPower >= chargerPLimit || charger.Irms >= current_limit))
+  {
+    carChargeDetected = false;
+    Serial.println("CheapCharge: car load ended and house charger reached limit; using normal cheap limits");
+  }
+
+  if (carChargeDetected && isCarChargeWindow())
+  {
+    lowerChargerLimit = 4800;
+    upperChargerLimit = 5300;
+  }
+  else
+  {
+    lowerChargerLimit = 2400;
+    upperChargerLimit = 2900;
+  }
   if (chargerPLimit != 2900)
   {
     Serial.println("CheapCharge: applying chargerPLimit=2900 (was " + String(chargerPLimit) + ")");
@@ -478,6 +510,8 @@ void exitCheapCharge(bool voltageLimitExit)
 {
   cheapChargeActive = false;
   cheapChargeVoltageHigh = false;
+  carChargeDetected = false;
+  carChargeDetectionComplete = false;
   GTIenabled = true;
   if (voltageLimitExit)
   {
