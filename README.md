@@ -310,6 +310,57 @@ house load ≈ solis_inverter_active_power
 
 This is an estimate because AC BMS power is measured on the battery DC side and does not include charger/inverter losses.
 
+### Overnight charger-efficiency analysis (December 2026)
+
+A 14-day investigation used only the more accurate monitoring paths; it did **not** use the homemade ESP32 charger measurements `charger_power`, `gti_power`, `batt_volts`, or the ESP32 grid CT reading.
+
+Inputs used:
+
+- whole-property `solis_grid_power`;
+- `solis_inverter_active_power`;
+- `ac_bms_power`;
+- `solis_battery_power` and `solis_battery_soc` for Solis charging/discharging;
+- `solis_pv_total_power` and `fence_solar_ac_power` to confirm that PV was negligible.
+
+The best settled overnight window was roughly `05:30–06:00`: PV was zero, the car had finished charging, the AC charger was tapering, and everyone was asleep. Across 13 complete nights, the inferred sleeping house/appliance load was typically:
+
+- **250–300 W** excluding the Solis inverter standby contribution;
+- approximately **340–390 W** of whole-property baseline consumption when the observed roughly 90 W Solis overnight AC input is included.
+
+During the same charging period, the AC-grid/BMS relationship produced an estimated AC-side battery charging efficiency of approximately **80–85%**, with **82%** as the working value.
+
+A controlled 10 A Solis grid-charge test measured approximately 463 W entering the DC battery from an incremental 542 W of Solis AC input after allowing for its baseline standby consumption. This gives an estimated Solis charging efficiency of approximately **84–86%**, with **85%** as the working value.
+
+The corresponding round-trip estimates are:
+
+```text
+AC battery path:
+  grid input                  1.000 kWh
+  expected DC stored          0.800–0.850 kWh  (80–85% charging efficiency)
+  estimated usable AC         0.680–0.790 kWh  (assuming roughly 85–93% GTI discharge efficiency)
+
+Solis battery path:
+  grid input                  1.000 kWh
+  expected DC stored          0.840–0.860 kWh  (84–86% charging efficiency)
+  estimated usable AC         about 0.770 kWh  (approximately 90–92% inverter discharge efficiency)
+```
+
+Round-trip efficiency is:
+
+```text
+usable AC returned / grid energy used
+= charge efficiency × discharge efficiency
+```
+
+The AC-battery discharge side is currently the least certain measurement because the AC BMS reports DC-side discharge power and the GTI does not yet have an accurate AC-output sensor. Its round-trip range should therefore be treated as an estimate, not a calibration-grade result.
+
+With an overnight tariff of 8p/kWh and a daytime tariff of 25p/kWh:
+
+- AC-battery round trip at 72%: effective delivered cost is `8 / 0.72 = 11.1p/kWh`;
+- Solis round trip at 77%: effective delivered cost is `8 / 0.77 = 10.4p/kWh`.
+
+Both paths are financially beneficial when the stored energy displaces 25p/kWh grid consumption. Charging should be avoided when the batteries would remain full when useful PV becomes available, because that would displace free solar rather than peak-rate grid energy.
+
 ## Common Pi operations
 
 Log in to the Pi and become root:
