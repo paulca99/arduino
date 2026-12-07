@@ -43,14 +43,15 @@ bool cheapChargeActive    = false;
 // cheapChargeVoltageExit: latched true when voltage limit is hit during cheap charge.
 // Cleared by timeLoop() once the cheap-charge window has ended.
 bool cheapChargeVoltageExit = false;
-static const float cheapChargeVoltageLimit = 58.8f;
+static const float cheapChargeVoltageLimit = 58.4f;
 static const float cheapChargeVoltageHysteresis = 0.25f;
 static bool cheapChargeVoltageHigh = false;
 static int savedCheapChargePLimit = 0;
 static bool cheapChargePLimitSaved = false;
 static bool carChargeDetected = false;
-static bool carChargeDetectionComplete = false;
-static const float carChargeDetectionWatts = 2400.0f;
+static const float carChargeOnWatts = 1500.0f;
+static const float carChargeOffWatts = 1300.0f;
+
 int gtiPin = 23;
 int upperChargerLimit = 100; // point to turn charger off
 int lowerChargerLimit = 0;   // point to turn charger on
@@ -450,33 +451,35 @@ static void restoreCheapChargePLimit()
 }
 
 // Set grid import target band and charger power cap used during cheap charge.
-// At 00:01, grid import above 2.4 kW indicates that the car is charging. If not,
-// retain normal cheap-rate limits. If the car later stops, the house charger will
-// reach its power/current limit and this mode automatically falls back safely.
+// Detect the car continuously from 00:01–00:49. Subtracting measured house
+// charger power isolates the external load, avoiding both a missed 00:01 sample
+// and false detection caused by the house charger itself.
 void applyCheapChargeLimits()
 {
   saveCheapChargePLimit();
 
-  if (isCarChargeDetectionPoint() && !carChargeDetectionComplete)
+  float externalGridLoad = grid.realPower - chargerPower;
+  if (externalGridLoad > carChargeOnWatts)
   {
-    carChargeDetected = grid.realPower > carChargeDetectionWatts;
-    carChargeDetectionComplete = true;
-    Serial.println("CheapCharge: car detected=" + String(carChargeDetected ? 1 : 0) +
-                   ", grid=" + String(grid.realPower));
+    if (!carChargeDetected)
+    {
+      Serial.println("CheapCharge: car load present; external load=" + String(externalGridLoad));
+    }
+    carChargeDetected = true;
   }
-
-  if (carChargeDetected &&
-      grid.realPower < 4800 &&
-      (chargerPower >= chargerPLimit || charger.Irms >= current_limit))
+  else if (externalGridLoad < carChargeOffWatts)
   {
+    if (carChargeDetected)
+    {
+      Serial.println("CheapCharge: car load absent; external load=" + String(externalGridLoad));
+    }
     carChargeDetected = false;
-    Serial.println("CheapCharge: car load ended and house charger reached limit; using normal cheap limits");
   }
 
-  if (carChargeDetected && isCarChargeWindow())
+  if (carChargeDetected)
   {
-    lowerChargerLimit = 4800;
-    upperChargerLimit = 5300;
+    lowerChargerLimit = 4300;
+    upperChargerLimit = 4800;
   }
   else
   {
@@ -511,7 +514,6 @@ void exitCheapCharge(bool voltageLimitExit)
   cheapChargeActive = false;
   cheapChargeVoltageHigh = false;
   carChargeDetected = false;
-  carChargeDetectionComplete = false;
   GTIenabled = true;
   if (voltageLimitExit)
   {
@@ -542,8 +544,8 @@ void adjustCharger()
   }
 
   // Cheap-charge policy remains active for the full configured window.
-  // At 58.8 V the charger now makes small downward corrections and resumes below
-  // 58.55 V, keeping it in absorption mode rather than shutting down completely.
+  // At 58.4 V the charger now makes small downward corrections and resumes below
+  // 58.15 V, keeping it in absorption mode rather than shutting down completely.
   if (cheapChargeActive)
   {
     GTIenabled = false;
